@@ -1,3 +1,4 @@
+"""Load a trained checkpoint and sample text from it."""
 import argparse
 import torch
 from model import GPT

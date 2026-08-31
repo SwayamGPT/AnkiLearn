@@ -85,6 +85,7 @@ def main():
     p.add_argument("--warmup_iters", type=int, default=200)
     p.add_argument("--weight_decay", type=float, default=0.1)
     p.add_argument("--grad_clip", type=float, default=1.0)
+    p.add_argument("--val_frac", type=float, default=0.05, help="fraction of data held out for validation")
     p.add_argument("--resume", action="store_true")
     p.add_argument("--device", type=str, default="cuda" if torch.cuda.is_available() else "cpu")
     args = p.parse_args()
@@ -102,8 +103,9 @@ def main():
         tokenizer.save(tok_path)
 
     data = torch.tensor(tokenizer.encode(text), dtype=torch.long)
-    n = int(0.9 * len(data))
+    n = int((1.0 - args.val_frac) * len(data))
     train_data, val_data = data[:n], data[n:]
+    print(f"corpus: {len(data):,} chars | train {len(train_data):,} | val {len(val_data):,}")
 
     # ---- model ----
     cfg = GPTConfig(

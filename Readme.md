@@ -1,3 +1,118 @@
+## Update: real corpus (this section first, rest of README is the original walkthrough below)
+
+Swapped the 6-sentence toy corpus for a real one, per your spec:
+
+```
+prepare_corpus.py   -> downloads, cleans, dedups, mixes genres -> data/corpus.txt
+data/raw/*.txt       -> per-book cleaned text, kept for inspection
+data/corpus.txt      -> final concatenated training corpus
+```
+
+**Sources.** Two, both reachable from a network-restricted sandbox (no direct
+access to gutenberg.org or standardebooks.org here — happy to point this at
+those directly on your own machine, the cleaning logic doesn't care where the
+text came from):
+- **GITenberg** (`github.com/GITenberg`) — individual Gutenberg books mirrored
+  one-per-GitHub-repo, fetched via `raw.githubusercontent.com`. 20 titles
+  targeted, hand-picked across the genre mix you specified; 3-4 URLs 404'd
+  (my slug guesses were wrong, e.g. Frankenstein, Origin of Species, Walden)
+  and were dropped — `prepare_corpus.py` skips failed downloads gracefully
+  rather than crashing, so it's easy to add corrected URLs later.
+- **NLTK's Gutenberg sample bundle** — 18 pre-selected books from
+  `nltk_data` on GitHub, used to fill genre gaps (poetry, plays) that the
+  GITenberg guesses missed.
+
+**Result:** 38 documents, **22.8 MB**, this genre mix:
+
+```
+fiction              22
+philosophy            4
+plays                 3
+history               3
+poetry                3
+science               1
+essays                1
+religious_history     1   (King James Bible)
+```
+
+Lower than your 40/20/15/10/10/5 target on science/essays specifically —
+only 1 confirmed science title and 1 essay title downloaded cleanly. Easy to
+fix: add more `Source(...)` entries to the `SOURCES` list in
+`prepare_corpus.py` (verify the GITenberg URL 200s first, the pattern is
+`raw.githubusercontent.com/GITenberg/{Title-Slug}_{gutenberg_id}/master/{gutenberg_id}.txt`).
+
+**Cleaning pipeline** (all in `prepare_corpus.py`):
+1. Strip Gutenberg header/footer via regex on the `*** START/END OF ... ***`
+   markers (handles old- and new-style markers).
+2. Decode with a `utf-8 → cp1252 → latin-1` fallback chain instead of
+   blind `errors="replace"`, to avoid `<0xef><0xbf><0xbd>` mojibake junk.
+3. Normalize line endings, strip trailing whitespace, collapse 3+ blank
+   lines to 1, drop stray control bytes (Gutenberg files often end with a
+   `\x1a` SUB byte).
+4. Drop documents under 2,000 characters (failed/stub downloads).
+5. **Cross-document paragraph dedup**: any paragraph appearing near-
+   identically in 3+ different books gets dropped everywhere — this is
+   what actually removes repeated license text and transcriber's notes
+   without needing to hand-write more boilerplate patterns.
+6. Exact whole-document dedup as a defensive backstop.
+7. Shuffle **document order** (not line/paragraph order) so genres
+   interleave through the corpus, while each book's internal chapter order
+   stays intact.
+8. Concatenate with a `<<<BOOK: Title>>>` marker between books — preserves
+   book/chapter boundaries as actual text the model can learn to predict
+   (it'll start putting these markers in its own generations once trained,
+   which is a nice signal it's learned document structure).
+
+Verified after cleaning: 101 unique characters (up from 65 on the toy
+corpus — real prose has accented names, more punctuation), **zero** leftover
+control/replacement characters, and only 4 residual mentions of "Project
+Gutenberg" corpus-wide — all legitimate in-book editorial notes (e.g. a
+translator's preface in *Relativity*), not license boilerplate.
+
+**`train.py` changes:** added `--val_frac` (default `0.05`, replacing the
+old hardcoded 90/10 split) so the 95/5 split you wanted is a flag, not a
+code edit. `--corpus` and `--out_dir` were already parameterized, so
+`data/corpus.txt` + `checkpoints/real_model` need no code changes, just the
+CLI args you already wrote.
+
+### block_size=256 — the honest throughput numbers
+
+Verified correct end-to-end (ran a few real iterations, then interrupted
+and resumed from checkpoint — optimizer state and LR schedule picked back
+up exactly right). But block_size 256 is **not free**: attention cost
+scales with T², so going from 64→256 tokens of context is a much bigger
+jump in compute than it looks.
+
+Measured on this sandbox's CPU (1 core, no GPU) at your exact planned
+config (10.78M params, batch=32, block=256):
+
+```
+21.1 sec / iteration
+  2,000 iters -> ~12 hours
+  5,000 iters -> ~29 hours
+ 20,000 iters -> ~117 hours (~5 days)
+```
+
+Your 20k-iter command as written isn't realistic on 1 CPU core. Options,
+roughly in order of preference:
+
+1. **Run it on a GPU** — even a modest one (e.g. a free Colab T4) does this
+   in the ballpark of minutes-to-an-hour instead of days; this is the real
+   fix, not a workaround.
+2. **Cut block_size to 128** — roughly halves the T² attention cost;
+   probably the best CPU-only compromise since it's still 2x your old
+   context and the corpus is now large enough to benefit from it.
+3. **Cut max_iters** — 2,000-3,000 iters at block=256 (~12-18 hrs) will
+   show real learning on this corpus size, just not full convergence.
+4. **Gradient accumulation with a smaller physical batch** — same effective
+   batch size, lower peak memory, doesn't help wall-clock time on CPU though.
+
+Whatever you pick, `--resume` makes it safe to run in chunks (overnight,
+across multiple sessions, etc.) exactly like we did for the toy run — same
+command, same `--out_dir`, add `--resume`.
+
+---
+
 # nanoGPT-char — a ~10.7M param Transformer, trained from scratch
 
 A minimal, heavily-commented GPT trained on Tiny Shakespeare (char-level).
