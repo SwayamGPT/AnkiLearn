@@ -1,0 +1,12 @@
+[project]
+name = "LLM"
+version = "0.1.0"
+description = "A Python project"
+readme = "README.md"
+requires-python = ">=3.11"
+dependencies = [
+    "tokenizers",
+    "torch",
+    "tqdm",
+    "numpy",
+]
